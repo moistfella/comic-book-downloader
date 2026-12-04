@@ -22,21 +22,11 @@ def clear():
 
 
 def build_indexes():
-    named_index = {}
-    raw_index = {}
+    indexes = ({}, {})
     for file in os.listdir(DOWNLOAD_DIR):
-        if not file.lower().endswith((".cbz", ".cbr")):
-            continue
-        path = os.path.join(DOWNLOAD_DIR, file)
-        raw_index[file.lower()] = path
-        comic, issue, year = utils.parse_comic_filename(file)
-        if comic and issue:
-            norm_comic = utils.normalize_comic_name(comic)
-            norm_issue = utils.normalize_issue(issue)
-            named_index[(norm_comic, norm_issue)] = path
-            if year and year != "Unknown":
-                named_index[(norm_comic, norm_issue, year)] = path
-    return named_index, raw_index
+        if file.lower().endswith((".cbz", ".cbr")):
+            add_file_to_indexes(indexes, os.path.join(DOWNLOAD_DIR, file))
+    return indexes
 
 
 def add_file_to_indexes(indexes, path):
@@ -45,27 +35,30 @@ def add_file_to_indexes(indexes, path):
     raw_index[base.lower()] = path
     comic, issue, year = utils.parse_comic_filename(base)
     if comic and issue:
-        norm_comic = utils.normalize_comic_name(comic)
-        norm_issue = utils.normalize_issue(issue)
-        named_index[(norm_comic, norm_issue)] = path
-        if year and year != "Unknown":
-            named_index[(norm_comic, norm_issue, year)] = path
+        key = (utils.normalize_comic_name(comic), utils.normalize_issue(issue))
+        year_int = int(year) if year and year.isdigit() else None
+        entries = named_index.setdefault(key, [])
+        entries[:] = [(y, p) for y, p in entries if p != path]
+        entries.append((year_int, path))
 
 
 def remove_file_from_indexes(indexes, path):
     named_index, raw_index = indexes
     base = os.path.basename(path)
     raw_index.pop(base.lower(), None)
-    comic, issue, year = utils.parse_comic_filename(base)
+    comic, issue, _ = utils.parse_comic_filename(base)
     if comic and issue:
-        norm_comic = utils.normalize_comic_name(comic)
-        norm_issue = utils.normalize_issue(issue)
-        named_index.pop((norm_comic, norm_issue), None)
-        if year and year != "Unknown":
-            named_index.pop((norm_comic, norm_issue, year), None)
+        key = (utils.normalize_comic_name(comic), utils.normalize_issue(issue))
+        entries = [e for e in named_index.get(key, []) if e[1] != path]
+        if entries:
+            named_index[key] = entries
+        else:
+            named_index.pop(key, None)
 
 
-def find_existing(indexes, raw_filename=None, comic=None, issue=None, year=None):
+def find_existing(
+    indexes, raw_filename=None, comic=None, issue=None, year=None, year_range=None
+):
     named_index, raw_index = indexes
     if raw_filename:
         raw_path = raw_index.get(raw_filename.lower())
@@ -75,24 +68,29 @@ def find_existing(indexes, raw_filename=None, comic=None, issue=None, year=None)
         if os.path.exists(raw_path):
             return raw_path
     if comic and issue is not None:
-        norm_comic = utils.normalize_comic_name(comic)
-        norm_issue = utils.normalize_issue(issue)
-        if year and year != "Unknown":
-            existing = named_index.get((norm_comic, norm_issue, str(year)))
-            if existing and os.path.exists(existing):
-                return existing
-            existing = named_index.get((norm_comic, norm_issue))
-            if existing and os.path.exists(existing):
-                _, _, existing_year = utils.parse_comic_filename(
-                    os.path.basename(existing)
-                )
-                if not existing_year or existing_year == "Unknown":
-                    return existing
+        key = (utils.normalize_comic_name(comic), utils.normalize_issue(issue))
+        entries = named_index.get(key, [])
+        if year_range is not None:
+            low, high = year_range
+            for y, p in entries:
+                if y is not None and low <= y <= high and os.path.exists(p):
+                    return p
+            for y, p in entries:
+                if y is None and os.path.exists(p):
+                    return p
             return None
-        key = (norm_comic, norm_issue)
-        existing = named_index.get(key)
-        if existing and os.path.exists(existing):
-            return existing
+        if year and year != "Unknown":
+            target = int(year) if str(year).isdigit() else None
+            for y, p in entries:
+                if y == target and os.path.exists(p):
+                    return p
+            for y, p in entries:
+                if y is None and os.path.exists(p):
+                    return p
+            return None
+        for _, p in entries:
+            if os.path.exists(p):
+                return p
     return None
 
 
@@ -276,6 +274,154 @@ def download_issue(query):
     input("\nDownload complete.\n\nPress Enter...")
 
 
+def year_window_for_issue(run, issue_num):
+    y = run["issues"].get(issue_num)
+    if y is not None:
+        return (y, y)
+    min_y = run["start_year"] or run["end_year"]
+    max_y = run["end_year"] or run["start_year"]
+    if min_y is None:
+        return None
+    nums = sorted(run["issues"])
+    if not nums:
+        return (min_y - 1, max_y + 1)
+    min_iss, max_iss = nums[0], nums[-1]
+    lower = (
+        max(1930, min_y - ((min_iss - issue_num) // 6 + 2))
+        if issue_num < min_iss
+        else min_y - 1
+    )
+    upper = (
+        max_y + ((issue_num - max_iss) // 6 + 2)
+        if issue_num > max_iss
+        else max_y + 1
+    )
+    return (lower, upper)
+
+
+def group_series(results, query, ignore_packs=True):
+    by_series = {}
+    for title, url in results:
+        if utils.parse_volume_filename(title):
+            continue
+        comic, issue, year = utils.parse_comic_filename(
+            title, ignore_packs=ignore_packs
+        )
+        if not comic or not issue or not str(issue).isdigit():
+            continue
+        norm = utils.normalize_comic_name(comic)
+        if not norm:
+            continue
+        year_int = int(year) if year and str(year).isdigit() else None
+        by_series.setdefault(norm, []).append((comic, int(issue), year_int, url))
+
+    def add_to_run(run, obs):
+        _, iss, y, url = obs
+        run["issues"][iss] = y
+        run["urls"][iss] = url
+        if y is not None:
+            run["start_year"] = (
+                y if run["start_year"] is None else min(run["start_year"], y)
+            )
+            run["end_year"] = (
+                y if run["end_year"] is None else max(run["end_year"], y)
+            )
+
+    all_runs = []
+    for obs_list in by_series.values():
+        seen = set()
+        dated = []
+        undated = []
+        for obs in obs_list:
+            pair = (obs[1], obs[2])
+            if pair in seen:
+                continue
+            seen.add(pair)
+            (dated if obs[2] is not None else undated).append(obs)
+        dated.sort(key=lambda o: (o[2], o[1]))
+        undated.sort(key=lambda o: o[1])
+
+        runs = []
+        for obs in dated:
+            comic, iss, y, url = obs
+            compatible = []
+            for run in runs:
+                if iss in run["issues"]:
+                    continue
+                year_gap = y - run["end_year"]
+                if year_gap == 0:
+                    compatible.append(run)
+                    continue
+                issue_gap = iss - max(run["issues"])
+                if (year_gap == 1 and issue_gap >= -2) or (
+                    year_gap >= 2 and issue_gap > 0
+                ):
+                    if year_gap <= max(5, (max(issue_gap, 0) // 2) + 4):
+                        compatible.append(run)
+            if compatible:
+                best = min(
+                    compatible,
+                    key=lambda r: (y - r["end_year"], abs(iss - max(r["issues"]))),
+                )
+                add_to_run(best, obs)
+            else:
+                runs.append(
+                    {
+                        "name": comic,
+                        "start_year": y,
+                        "end_year": y,
+                        "issues": {iss: y},
+                        "urls": {iss: url},
+                    }
+                )
+
+        for obs in undated:
+            comic, iss, _, url = obs
+            target = next(
+                (
+                    r
+                    for r in sorted(
+                        runs, key=lambda r: r["end_year"] or -9999, reverse=True
+                    )
+                    if iss not in r["issues"]
+                ),
+                None,
+            )
+            if target:
+                add_to_run(target, obs)
+            else:
+                runs.append(
+                    {
+                        "name": comic,
+                        "start_year": None,
+                        "end_year": None,
+                        "issues": {iss: None},
+                        "urls": {iss: url},
+                    }
+                )
+
+        all_runs.extend(runs)
+
+    query_norm = utils.normalize_comic_name(query)
+
+    def get_sort_score(data):
+        name_norm = utils.normalize_comic_name(data["name"])
+        if name_norm == query_norm:
+            bucket = 0
+        elif name_norm.startswith(query_norm):
+            bucket = 1
+        else:
+            bucket = 2
+        return (
+            bucket,
+            len(name_norm),
+            -(data["end_year"] or -9999),
+            data["name"].lower(),
+        )
+
+    return sorted(all_runs, key=get_sort_score)
+
+
 def download_series(query):
     if not query:
         return
@@ -285,70 +431,37 @@ def download_series(query):
     clear()
     print("Searching and grouping series...")
 
-    series_groups = {}
-    for page in range(1, 7):
-        try:
-            results = downloader.search(query, page)
-        except requests.RequestException:
-            print(
-                "\nNetwork connection error. Please check your internet connection and try again."
-            )
-            input("Press Enter...")
-            return
-        if not results:
-            break
-        for title, url in results:
-            parsed_vol = utils.parse_volume_filename(title)
-            if parsed_vol:
-                series, vol_num, subtitle, year = parsed_vol
-                norm = utils.normalize_comic_name(series)
-                if norm not in series_groups:
-                    series_groups[norm] = {
-                        "name": series,
-                        "issues": {},
-                        "vols": {},
-                        "urls": {},
-                    }
-                series_groups[norm]["vols"][
-                    int(vol_num) if vol_num.isdigit() else vol_num
-                ] = year
-                series_groups[norm]["urls"][f"V{vol_num}"] = url
-            else:
-                comic, issue, year = utils.parse_comic_filename(
-                    title, ignore_packs=ignore_packs
-                )
-                if comic and issue:
-                    norm = utils.normalize_comic_name(comic)
-                    group_key = f"{norm}_{year}" if year and year != "Unknown" else norm
-                    if group_key not in series_groups:
-                        series_groups[group_key] = {
-                            "name": comic,
-                            "year": year,
-                            "issues": {},
-                            "vols": {},
-                            "urls": {},
-                        }
-                    series_groups[group_key]["issues"][
-                        int(issue) if issue.isdigit() else issue
-                    ] = year
-                    series_groups[group_key]["urls"][
-                        int(issue) if issue.isdigit() else issue
-                    ] = url
-                else:
-                    series = re.sub(r"\s*\([^)]*\)", "", title).strip()
-                    series = re.sub(r"\.(cbz|cbr)$", "", series, flags=re.IGNORECASE)
-                    norm = utils.normalize_comic_name(series)
-                    if norm not in series_groups:
-                        series_groups[norm] = {
-                            "name": series,
-                            "issues": {},
-                            "vols": {},
-                            "urls": {},
-                        }
-                    series_groups[norm]["issues"]["Other"] = "Unknown"
-                    series_groups[norm]["urls"]["Other"] = url
+    collected = []
+    seen_urls = set()
+    scanned_pages = 0
+    has_more = True
 
-    if not series_groups:
+    def scan_pages(start_page, end_page):
+        nonlocal scanned_pages, has_more
+        for page in range(start_page, end_page + 1):
+            results = downloader.search(query, page)
+            if not results:
+                has_more = False
+                break
+            for title, url in results:
+                if url not in seen_urls:
+                    seen_urls.add(url)
+                    collected.append((title, url))
+            scanned_pages = page
+            if len(results) < 10:
+                has_more = False
+                break
+
+    try:
+        scan_pages(1, 6)
+    except requests.RequestException:
+        print(
+            "\nNetwork connection error. Please check your internet connection and try again."
+        )
+        input("Press Enter...")
+        return
+
+    if not collected:
         print("No series found.")
         print(
             "\nTip: If you searched with a combined name (like 'SuperSons' or 'supersons'), try adding spaces (like 'Super Sons')."
@@ -356,53 +469,63 @@ def download_series(query):
         input("Press Enter...")
         return
 
-    active_series = {}
-    for norm, data in series_groups.items():
-        issues = [iss for iss in data["issues"].keys() if isinstance(iss, int)]
-        if issues:
-            active_series[norm] = data
+    while True:
+        group_list = group_series(collected, query, ignore_packs=ignore_packs)
+        clear()
+        if not group_list and not has_more:
+            print("No series with downloadable issues found.")
+            input("Press Enter...")
+            return
 
-    if not active_series:
-        print("No series with downloadable issues found.")
-        input("Press Enter...")
-        return
+        if group_list:
+            print(f"Select a series to download (pages 1-{scanned_pages}):\n")
+            for i, data in enumerate(group_list, 1):
+                start_y, end_y = data["start_year"], data["end_year"]
+                if start_y and end_y and start_y != end_y:
+                    year_str = f" ({start_y}-{end_y})"
+                elif start_y or end_y:
+                    year_str = f" ({start_y or end_y})"
+                else:
+                    year_str = ""
+                issues = sorted(data["issues"])
+                print(
+                    f"{i}. {data['name']}{year_str} ({len(issues)} issues (#{issues[0]}-{issues[-1]}))"
+                )
+        else:
+            print(f"No downloadable issues found in pages 1-{scanned_pages}.")
 
-    clear()
-    print("Select a series to download:\n")
-    query_norm = utils.normalize_comic_name(query)
+        if has_more:
+            print(
+                f"\nM = scan deeper (pages {scanned_pages + 1}-{scanned_pages + 6}) | B = back"
+            )
+        else:
+            print("\nB = back")
 
-    def get_sort_score(data):
-        name_norm = utils.normalize_comic_name(data["name"])
-        if name_norm == query_norm:
-            return (0, len(name_norm), data["name"])
-        elif name_norm.startswith(query_norm):
-            return (1, len(name_norm), data["name"])
-        return (2, len(name_norm), data["name"])
-
-    group_list = sorted(list(active_series.values()), key=get_sort_score)
-    for i, data in enumerate(group_list, 1):
-        name = data["name"]
-        year = data.get("year")
-        year_str = f" ({year})" if year and year != "Unknown" else ""
-        issues = sorted([iss for iss in data["issues"].keys() if isinstance(iss, int)])
-        print(
-            f"{i}. {name}{year_str} ({len(issues)} issues (#{issues[0]}-{issues[-1]}))"
-        )
-
-    print("\nB = back")
-    choice = input("\nSelect: ").lower().strip()
-    if choice == "b":
-        return
-
-    try:
-        selected_series = group_list[int(choice) - 1]
-    except Exception:
+        choice = input("\nSelect: ").lower().strip()
+        if choice == "b":
+            return
+        if choice == "m" and has_more:
+            clear()
+            print(f"Scanning pages {scanned_pages + 1}-{scanned_pages + 6}...")
+            try:
+                scan_pages(scanned_pages + 1, scanned_pages + 6)
+            except requests.RequestException:
+                print(
+                    "\nNetwork connection error. Please check your internet connection and try again."
+                )
+                input("Press Enter...")
+            continue
+        try:
+            idx = int(choice) - 1
+            if 0 <= idx < len(group_list):
+                selected_series = group_list[idx]
+                break
+        except Exception:
+            pass
         print("Invalid selection.")
         input("Press Enter...")
-        return
 
     comic = selected_series["name"]
-    series_year = selected_series.get("year")
     rng = input(f"\nIssue range for '{comic}' (example 1-10): ").strip()
     if not re.fullmatch(r"[0-9]+-[0-9]+", rng):
         print("Invalid range.")
@@ -416,15 +539,23 @@ def download_series(query):
 
     next_issue_queue = Queue(maxsize=1)
     downloaded_files = []
-    last_year = series_year if series_year and series_year != "Unknown" else None
+    fallback_year = selected_series["end_year"] or selected_series["start_year"]
+    last_year = str(fallback_year) if fallback_year else None
     existing_files = []
 
     def resolver():
         items_sent = 0
         try:
             for issue in range(start, end + 1):
+                issue_y = selected_series["issues"].get(issue)
+                issue_year = str(issue_y) if issue_y is not None else None
+                year_window = year_window_for_issue(selected_series, issue)
                 existing = find_existing(
-                    indexes, comic=comic, issue=issue, year=series_year
+                    indexes,
+                    comic=comic,
+                    issue=issue,
+                    year=issue_year,
+                    year_range=year_window,
                 )
                 if existing:
                     existing_files.append((issue, existing))
@@ -443,7 +574,8 @@ def download_series(query):
                             comic,
                             issue,
                             ignore_packs=ignore_packs,
-                            year=series_year,
+                            year=issue_year,
+                            year_range=year_window,
                         )
                         if post:
                             break
@@ -494,7 +626,8 @@ def download_series(query):
                     raw_filename=raw_filename,
                     comic=parsed_comic,
                     issue=parsed_issue,
-                    year=parsed_year if parsed_year != "Unknown" else series_year,
+                    year=parsed_year if parsed_year != "Unknown" else issue_year,
+                    year_range=year_window,
                 )
                 if existing:
                     existing_files.append((issue, existing))
@@ -581,8 +714,14 @@ def download_series(query):
                     os.path.basename(path), ignore_packs=ignore_packs
                 )
                 if year == "Unknown":
+                    issue_y = (
+                        selected_series["issues"].get(int(issue_num))
+                        if issue_num and str(issue_num).isdigit()
+                        else None
+                    )
                     year = (
                         utils.extract_year(os.path.basename(path))
+                        or (str(issue_y) if issue_y else None)
                         or last_year
                         or "Unknown"
                     )

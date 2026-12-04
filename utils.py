@@ -30,7 +30,7 @@ def parse_comic_filename(filename, ignore_packs=True):
     hash_match = re.search(r"#\s*(\d+)", name_clean)
     if hash_match:
         if ignore_packs and re.match(
-            r"\s*(?:[-–—]|to\b)\s*#?\s*\d+",
+            r"\s*(?:[-–—+&,]|\bto\b)\s*#?\s*\d+",
             name_clean[hash_match.end() :],
             re.IGNORECASE,
         ):
@@ -55,7 +55,7 @@ def parse_comic_filename(filename, ignore_packs=True):
     if idx > 0:
         prev = numbers[idx - 1]
         if re.fullmatch(
-            r"\s*(?:[-–—]|to)\s*",
+            r"\s*(?:[-–—+&,]|\bto\b)\s*",
             search_clean[prev.end() : last.start()],
             re.IGNORECASE,
         ) and int(prev.group(0)) < int(last.group(0)):
@@ -95,7 +95,7 @@ def match_title_to_issue(title, comic, issue, ignore_packs=True):
     target_issue = str(int(issue))
     pattern = rf"^(?:the\s+)?{escaped_comic}\b\s*(?:#|–|-|_)?\s*0*{target_issue}\b"
     if ignore_packs:
-        pattern += r"(?!\s*(?:[-–—]|to\b)\s*#?\s*\d)"
+        pattern += r"(?!\s*(?:[-–—+&,]|\bto\b)\s*#?\s*\d)"
     banned = [
         "vol",
         "collection",
@@ -115,7 +115,28 @@ def match_title_to_issue(title, comic, issue, ignore_packs=True):
     return False
 
 
-def find_exact_issue(results, comic, issue, ignore_packs=True, year=None):
+def find_exact_issue(
+    results, comic, issue, ignore_packs=True, year=None, year_range=None
+):
+    if year_range is not None:
+        low, high = year_range
+        matches = []
+        undated = None
+        for title, url in results:
+            if not match_title_to_issue(title, comic, issue, ignore_packs=ignore_packs):
+                continue
+            y = extract_year(title)
+            if y and low <= int(y) <= high:
+                matches.append((int(y), url))
+            elif not y and undated is None:
+                undated = url
+        if matches:
+            target = (
+                int(year) if year and str(year).isdigit() else (low + high) // 2
+            )
+            matches.sort(key=lambda m: abs(m[0] - target))
+            return matches[0][1]
+        return undated
     if year and year != "Unknown":
         for title, url in results:
             if extract_year(title) == str(year) and match_title_to_issue(
