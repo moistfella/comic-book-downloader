@@ -32,7 +32,7 @@ def parse_comic_filename(filename, ignore_packs=True):
     name = re.sub(r"\.(cbz|cbr)$", "", filename, flags=re.IGNORECASE)
     year = extract_year(name)
     name_clean = re.sub(r"\s*\([^)]*\)", "", name).strip()
-    hash_match = re.search(r"#\s*(\d+)", name_clean)
+    hash_match = re.search(r"#\s*(\d+(?:\.\d+)?)", name_clean)
     if hash_match:
         if ignore_packs and re.match(
             r"\s*(?:[-–—+&,]|\bto\b)\s*#?\s*\d+",
@@ -44,17 +44,17 @@ def parse_comic_filename(filename, ignore_packs=True):
         series = name_clean[: hash_match.start()].strip(" -_–—:")
         return series, issue, year or "Unknown"
     search_clean = name_clean.replace("_", " ")
-    numbers = list(re.finditer(r"\b(\d+)\b", search_clean))
+    numbers = list(re.finditer(r"\b(\d+(?:\.\d+)?)\b", search_clean))
     if not numbers:
         return None, None, None
     idx = len(numbers) - 1
     last = numbers[idx]
-    issue = str(int(last.group(0)))
+    issue = normalize_issue(last.group(0))
     if len(issue) == 4 and (issue.startswith("19") or issue.startswith("20")):
         if len(numbers) > 1:
             idx -= 1
             last = numbers[idx]
-            issue = str(int(last.group(0)))
+            issue = normalize_issue(last.group(0))
         else:
             return None, None, None
     if idx > 0:
@@ -63,11 +63,11 @@ def parse_comic_filename(filename, ignore_packs=True):
             r"\s*(?:[-–—+&,]|\bto\b)\s*",
             search_clean[prev.end() : last.start()],
             re.IGNORECASE,
-        ) and int(prev.group(0)) < int(last.group(0)):
+        ) and float(prev.group(0)) < float(last.group(0)):
             if ignore_packs:
                 return None, None, None
             last = prev
-            issue = str(int(last.group(0)))
+            issue = normalize_issue(last.group(0))
     series = name_clean[: last.start()].strip(" -_–—:")
     return series, issue, year or "Unknown"
 
@@ -98,8 +98,10 @@ def format_volume_name(series, vol_num, subtitle, year, ext=".cbz"):
 def match_title_to_issue(title, comic, issue, ignore_packs=True):
     clean_comic = re.sub(r"^the\s+", "", comic.lower().strip())
     escaped_comic = re.escape(clean_comic)
-    target_issue = str(int(issue))
-    pattern = rf"^(?:the\s+)?{escaped_comic}\b\s*(?:#|–|-|_)?\s*0*{target_issue}\b"
+    target_issue = re.escape(normalize_issue(issue))
+    pattern = (
+        rf"^(?:the\s+)?{escaped_comic}\b\s*(?:#|–|-|_)?\s*0*{target_issue}\b(?!\.\d)"
+    )
     if ignore_packs:
         pattern += r"(?!\s*(?:[-–—+&,]|\bto\b)\s*#?\s*\d)"
     banned = [
