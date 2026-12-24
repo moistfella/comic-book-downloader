@@ -105,6 +105,62 @@ def rename_file(path, comic, issue, year):
     return new_path
 
 
+def log_resolve_error(e):
+    err_msg = (
+        f"\n[Error] Link resolution failed: {e}\n"
+        f"If this issue persists, please submit an issue at:\n"
+        f"https://github.com/moistfella/comic-book-downloader/issues"
+    )
+    print(utils.sanitize_text(err_msg))
+    try:
+        with open("error.log", "a", encoding="utf-8") as f:
+            f.write(
+                utils.sanitize_text(f"--- ERROR: {e} ---\n{traceback.format_exc()}\n")
+            )
+    except Exception:
+        pass
+
+
+def extract_raw_filename(url):
+    raw_filename = re.sub(r'[:*?"<>|]', "", unquote(url.split("/")[-1]))
+    if not raw_filename.lower().endswith((".cbz", ".cbr")):
+        raw_filename += ".cbz"
+    return raw_filename
+
+
+def rename_downloaded_file(
+    indexes, path, fallback_year=None, ignore_packs=True, issue_years=None
+):
+    base = os.path.basename(path)
+    parsed_vol = utils.parse_volume_filename(base)
+    if parsed_vol:
+        series, vol_num, subtitle, year = parsed_vol
+        if year == "Unknown":
+            year = fallback_year or "Unknown"
+        new_name = utils.format_volume_name(
+            series, vol_num, subtitle, year, os.path.splitext(path)[1]
+        )
+        new_path = os.path.join(DOWNLOAD_DIR, new_name)
+        remove_file_from_indexes(indexes, path)
+        os.replace(path, new_path)
+        add_file_to_indexes(indexes, new_path)
+        return new_path
+    comic, issue, year = utils.parse_comic_filename(base, ignore_packs=ignore_packs)
+    if year == "Unknown":
+        issue_y = (
+            issue_years.get(int(issue))
+            if issue_years and issue and str(issue).isdigit()
+            else None
+        )
+        year = (str(issue_y) if issue_y else None) or fallback_year or "Unknown"
+    if comic:
+        remove_file_from_indexes(indexes, path)
+        new_path = rename_file(path, comic, issue, year)
+        add_file_to_indexes(indexes, new_path)
+        return new_path
+    return path
+
+
 def choose_result(query):
     page = 1
     while True:
@@ -185,21 +241,7 @@ def download_issue(query):
                 try:
                     real_url = downloader.resolve_dlds(dlds)
                 except Exception as e:
-                    err_msg = (
-                        f"\n[Error] Link resolution failed: {e}\n"
-                        f"If this issue persists, please submit an issue at:\n"
-                        f"https://github.com/moistfella/comic-book-downloader/issues"
-                    )
-                    print(utils.sanitize_text(err_msg))
-                    try:
-                        with open("error.log", "a", encoding="utf-8") as f:
-                            f.write(
-                                utils.sanitize_text(
-                                    f"--- ERROR: {e} ---\n{traceback.format_exc()}\n"
-                                )
-                            )
-                    except Exception:
-                        pass
+                    log_resolve_error(e)
                 if real_url:
                     break
         finally:
@@ -216,9 +258,7 @@ def download_issue(query):
         input("Press Enter...")
         return
 
-    raw_filename = re.sub(r'[:*?"<>|]', "", unquote(url.split("/")[-1]))
-    if not raw_filename.endswith((".cbz", ".cbr")):
-        raw_filename += ".cbz"
+    raw_filename = extract_raw_filename(url)
     parsed_comic, parsed_issue, parsed_year = utils.parse_comic_filename(raw_filename)
     if parsed_year == "Unknown":
         parsed_year = utils.extract_year(selected_title) or "Unknown"
@@ -253,27 +293,9 @@ def download_issue(query):
 
     rename = input("Rename downloaded file? (y/n): ").lower()
     if rename == "y":
-        parsed_vol = utils.parse_volume_filename(os.path.basename(path))
-        if parsed_vol:
-            series, vol_num, subtitle, year = parsed_vol
-            if year == "Unknown":
-                year = utils.extract_year(selected_title) or "Unknown"
-            new_name = utils.format_volume_name(
-                series, vol_num, subtitle, year, os.path.splitext(path)[1]
-            )
-            new_path = os.path.join(DOWNLOAD_DIR, new_name)
-            remove_file_from_indexes(indexes, path)
-            os.replace(path, new_path)
-            path = new_path
-            add_file_to_indexes(indexes, path)
-        else:
-            comic, issue, year = utils.parse_comic_filename(os.path.basename(path))
-            if year == "Unknown":
-                year = utils.extract_year(selected_title) or "Unknown"
-            if comic:
-                remove_file_from_indexes(indexes, path)
-                path = rename_file(path, comic, issue, year)
-                add_file_to_indexes(indexes, path)
+        path = rename_downloaded_file(
+            indexes, path, fallback_year=utils.extract_year(selected_title)
+        )
 
     input("\nDownload complete.\n\nPress Enter...")
 
@@ -592,30 +614,14 @@ def download_series(query):
                     try:
                         real = downloader.resolve_dlds(dlds)
                     except Exception as e:
-                        err_msg = (
-                            f"\n[Error] Link resolution failed: {e}\n"
-                            f"If this issue persists, please submit an issue at:\n"
-                            f"https://github.com/moistfella/comic-book-downloader/issues"
-                        )
-                        print(utils.sanitize_text(err_msg))
-                        try:
-                            with open("error.log", "a", encoding="utf-8") as f:
-                                f.write(
-                                    utils.sanitize_text(
-                                        f"--- ERROR: {e} ---\n{traceback.format_exc()}\n"
-                                    )
-                                )
-                        except Exception:
-                            pass
+                        log_resolve_error(e)
                     if real:
                         break
                 if not real:
                     next_issue_queue.put((None, issue, None))
                     items_sent += 1
                     continue
-                raw_filename = re.sub(r'[:*?"<>|]', "", unquote(real.split("/")[-1]))
-                if not raw_filename.endswith((".cbz", ".cbr")):
-                    raw_filename += ".cbz"
+                raw_filename = extract_raw_filename(real)
                 parsed_comic, parsed_issue, parsed_year = utils.parse_comic_filename(
                     raw_filename, ignore_packs=ignore_packs
                 )
@@ -692,44 +698,13 @@ def download_series(query):
     rename = input("\nRename all downloaded files? (y/n): ").lower()
     if rename == "y":
         for i, path in enumerate(downloaded_files):
-            parsed_vol = utils.parse_volume_filename(os.path.basename(path))
-            if parsed_vol:
-                series, vol_num, subtitle, year = parsed_vol
-                if year == "Unknown":
-                    year = (
-                        utils.extract_year(os.path.basename(path))
-                        or last_year
-                        or "Unknown"
-                    )
-                new_name = utils.format_volume_name(
-                    series, vol_num, subtitle, year, os.path.splitext(path)[1]
-                )
-                new_path = os.path.join(DOWNLOAD_DIR, new_name)
-                remove_file_from_indexes(indexes, path)
-                os.replace(path, new_path)
-                downloaded_files[i] = new_path
-                add_file_to_indexes(indexes, new_path)
-            else:
-                comic_name, issue_num, year = utils.parse_comic_filename(
-                    os.path.basename(path), ignore_packs=ignore_packs
-                )
-                if year == "Unknown":
-                    issue_y = (
-                        selected_series["issues"].get(int(issue_num))
-                        if issue_num and str(issue_num).isdigit()
-                        else None
-                    )
-                    year = (
-                        utils.extract_year(os.path.basename(path))
-                        or (str(issue_y) if issue_y else None)
-                        or last_year
-                        or "Unknown"
-                    )
-                if comic_name:
-                    remove_file_from_indexes(indexes, path)
-                    new_path = rename_file(path, comic_name, issue_num, year)
-                    downloaded_files[i] = new_path
-                    add_file_to_indexes(indexes, new_path)
+            downloaded_files[i] = rename_downloaded_file(
+                indexes,
+                path,
+                fallback_year=last_year,
+                ignore_packs=ignore_packs,
+                issue_years=selected_series["issues"],
+            )
 
     input("\nSeries complete.\n\nPress Enter...")
 
