@@ -124,6 +124,8 @@ At the end of a download run, choose the rename option to standardize the files:
 > You can press `Ctrl + C` at any time to safely exit the application.
 > 
 > *Note on Mirrors:* The scraper attempts to resolve multiple mirrors. If a download fails or times out, it is usually because the target hosting mirror has gone offline or the host server is unresponsive.
+>
+> To access hidden settings menu (hidden until it has more use cases), enter the number **`0`** on the main screen.
 
 ---
 
