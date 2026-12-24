@@ -74,16 +74,22 @@ def parse_comic_filename(filename, ignore_packs=True):
 
 def parse_volume_filename(filename):
     name = re.sub(r"\.(cbz|cbr)$", "", filename, flags=re.IGNORECASE)
+    if re.search(r"#\s*\d+", name):
+        return None
     year = extract_year(name) or "Unknown"
-    vol_match = re.search(r"\b(vol|v|volume)\.?\s*0*(\d+)\b", name, re.IGNORECASE)
+    name_clean = re.sub(r"\s*(?:\([^)]*\)|\[[^\]]*\])", "", name).strip()
+    vol_match = re.search(r"\b(vol|v|volume)\.?\s*0*(\d+)\b", name_clean, re.IGNORECASE)
     if not vol_match:
         return None
+    post_raw = name_clean[vol_match.end() :].strip()
+    if vol_match.group(1).lower() == "v" and re.match(r"^\d+\b", post_raw):
+        return None
     vol_num = str(int(vol_match.group(2)))
-    series_raw = name[: vol_match.start()].strip()
+    series_raw = name_clean[: vol_match.start()].strip()
     series = re.sub(r"\s+", " ", series_raw).strip(" -_:")
-    post_raw = name[vol_match.end() :].strip()
-    post_clean = re.sub(r"\s*\([^)]*\)\s*", " ", post_raw).strip()
-    subtitle = re.sub(r"^[^\w]+", "", post_clean).strip()
+    if not series:
+        return None
+    subtitle = re.sub(r"^[^\w]+", "", post_raw).strip()
     subtitle = re.sub(r"\b(tpb)\b", "", subtitle, flags=re.IGNORECASE).strip(" -_:")
     return series, vol_num, re.sub(r"\s+", " ", subtitle), year
 
