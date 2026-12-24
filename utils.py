@@ -1,4 +1,9 @@
+import getpass
+import json
+import os
 import re
+import subprocess
+import requests
 
 
 def clean(text):
@@ -83,10 +88,11 @@ def parse_volume_filename(filename):
     return series, vol_num, re.sub(r"\s+", " ", subtitle), year
 
 
-def format_volume_name(series, vol_num, subtitle, year):
+def format_volume_name(series, vol_num, subtitle, year, ext=".cbz"):
+    ext = ext.lower() if ext and ext.lower() in (".cbz", ".cbr") else ".cbz"
     if subtitle:
-        return f"{series} Vol. {vol_num} - {subtitle} ({year}).cbz"
-    return f"{series} Vol. {vol_num} ({year}).cbz"
+        return f"{series} Vol. {vol_num} - {subtitle} ({year}){ext}"
+    return f"{series} Vol. {vol_num} ({year}){ext}"
 
 
 def match_title_to_issue(title, comic, issue, ignore_packs=True):
@@ -131,9 +137,7 @@ def find_exact_issue(
             elif not y and undated is None:
                 undated = url
         if matches:
-            target = (
-                int(year) if year and str(year).isdigit() else (low + high) // 2
-            )
+            target = int(year) if year and str(year).isdigit() else (low + high) // 2
             matches.sort(key=lambda m: abs(m[0] - target))
             return matches[0][1]
         return undated
@@ -206,8 +210,6 @@ def preprocess_search_query(query):
 
 
 def sanitize_text(text):
-    import getpass
-
     try:
         username = getpass.getuser()
         if username:
@@ -220,9 +222,6 @@ def sanitize_text(text):
 
 
 def check_for_updates():
-    import subprocess
-    import requests
-
     try:
         res = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -249,9 +248,6 @@ def check_for_updates():
 
 
 def load_config():
-    import json
-    import os
-
     config_path = "config.json"
     default_config = {"check_updates": True, "ignore_packs": True}
     if os.path.exists(config_path):
@@ -264,8 +260,6 @@ def load_config():
 
 
 def save_config(config):
-    import json
-
     try:
         with open("config.json", "w", encoding="utf-8") as f:
             json.dump(config, f, indent=4)

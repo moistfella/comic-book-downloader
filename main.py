@@ -3,6 +3,7 @@ import sys
 import subprocess
 import re
 import threading
+import traceback
 from queue import Queue
 from urllib.parse import unquote
 
@@ -95,7 +96,10 @@ def find_existing(
 
 
 def rename_file(path, comic, issue, year):
-    new_name = f"{comic} #{utils.normalize_issue(issue)} ({year}).cbz"
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".cbz", ".cbr"):
+        ext = ".cbz"
+    new_name = f"{comic} #{utils.normalize_issue(issue)} ({year}){ext}"
     new_path = os.path.join(DOWNLOAD_DIR, new_name)
     os.replace(path, new_path)
     return new_path
@@ -181,8 +185,6 @@ def download_issue(query):
                 try:
                     real_url = downloader.resolve_dlds(dlds)
                 except Exception as e:
-                    import traceback
-
                     err_msg = (
                         f"\n[Error] Link resolution failed: {e}\n"
                         f"If this issue persists, please submit an issue at:\n"
@@ -256,7 +258,9 @@ def download_issue(query):
             series, vol_num, subtitle, year = parsed_vol
             if year == "Unknown":
                 year = utils.extract_year(selected_title) or "Unknown"
-            new_name = utils.format_volume_name(series, vol_num, subtitle, year)
+            new_name = utils.format_volume_name(
+                series, vol_num, subtitle, year, os.path.splitext(path)[1]
+            )
             new_path = os.path.join(DOWNLOAD_DIR, new_name)
             remove_file_from_indexes(indexes, path)
             os.replace(path, new_path)
@@ -292,9 +296,7 @@ def year_window_for_issue(run, issue_num):
         else min_y - 1
     )
     upper = (
-        max_y + ((issue_num - max_iss) // 6 + 2)
-        if issue_num > max_iss
-        else max_y + 1
+        max_y + ((issue_num - max_iss) // 6 + 2) if issue_num > max_iss else max_y + 1
     )
     return (lower, upper)
 
@@ -323,9 +325,7 @@ def group_series(results, query, ignore_packs=True):
             run["start_year"] = (
                 y if run["start_year"] is None else min(run["start_year"], y)
             )
-            run["end_year"] = (
-                y if run["end_year"] is None else max(run["end_year"], y)
-            )
+            run["end_year"] = y if run["end_year"] is None else max(run["end_year"], y)
 
     all_runs = []
     for obs_list in by_series.values():
@@ -592,8 +592,6 @@ def download_series(query):
                     try:
                         real = downloader.resolve_dlds(dlds)
                     except Exception as e:
-                        import traceback
-
                         err_msg = (
                             f"\n[Error] Link resolution failed: {e}\n"
                             f"If this issue persists, please submit an issue at:\n"
@@ -703,7 +701,9 @@ def download_series(query):
                         or last_year
                         or "Unknown"
                     )
-                new_name = utils.format_volume_name(series, vol_num, subtitle, year)
+                new_name = utils.format_volume_name(
+                    series, vol_num, subtitle, year, os.path.splitext(path)[1]
+                )
                 new_path = os.path.join(DOWNLOAD_DIR, new_name)
                 remove_file_from_indexes(indexes, path)
                 os.replace(path, new_path)
